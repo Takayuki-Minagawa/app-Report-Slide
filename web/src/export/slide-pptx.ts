@@ -408,7 +408,10 @@ export async function exportSlidePptx(
                       cell.attrs.fill?.slice(1) ??
                       (cell.type === 'tableHeader' ? 'E8EFF5' : 'FFFFFF'),
                   },
-                  align: cell.attrs.align ?? 'left',
+                  align:
+                    cell.attrs.align === 'decimal'
+                      ? 'right'
+                      : (cell.attrs.align ?? 'left'),
                   colspan: cell.attrs.colspan ?? 1,
                   rowspan: cell.attrs.rowspan ?? 1,
                   border,

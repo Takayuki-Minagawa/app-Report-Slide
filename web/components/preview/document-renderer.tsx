@@ -57,7 +57,14 @@ import {
 import { figureWithLabelStyle } from '@/src/document/role-style';
 import { tableFillTextColor } from '@/src/document/table-fill';
 import { readBlockLayout } from '@/src/document/block-layout';
-import { tableCellBorderStyle } from '@/src/document/table';
+import {
+  computeTableGridPositions,
+  isTableColWidths,
+  parseDecimalValue,
+  splitTableHeaderRows,
+  tableCellBorderStyle,
+  type TableColumnAlignment,
+} from '@/src/document/table';
 import { textRulerStyle } from '@/src/document/text-ruler';
 import { resolvePageSettings } from '@/src/document/page-settings';
 import {
@@ -673,14 +680,91 @@ function FigureBlock({
   );
 }
 
+interface DecimalColumnMetrics {
+  maxInt: number;
+  maxFrac: number;
+}
+
+function uniformCellText(
+  cell: TableCellNode | TableHeaderNode,
+): { text: string; marks?: Mark[] } | null {
+  if (cell.content.length !== 1) return null;
+  const inline = cell.content[0].content;
+  if (!inline || inline.length === 0) return null;
+  const first = inline[0];
+  if (first.type !== 'text') return null;
+  const signature = JSON.stringify(first.marks ?? []);
+  let text = '';
+  for (const node of inline) {
+    if (node.type !== 'text') return null;
+    if (JSON.stringify(node.marks ?? []) !== signature) return null;
+    text += node.text;
+  }
+  return { text, marks: first.marks };
+}
+
+function renderMarkedText(
+  text: string,
+  marks: Mark[] | undefined,
+  keyPrefix: string,
+): ReactNode {
+  let content: ReactNode = text;
+  for (const [index, mark] of (marks ?? []).entries()) {
+    content = applyMark(content, mark, `${keyPrefix}-mark-${index}`);
+  }
+  return content;
+}
+
 function TableCellContent({
   cell,
   resolveImageUrl,
+  decimalMetrics,
 }: {
   cell: TableCellNode | TableHeaderNode;
   resolveImageUrl: ImageUrlResolver;
+  decimalMetrics?: DecimalColumnMetrics;
 }) {
   const paragraphStyles = useContext(ParagraphStylesContext);
+  if (decimalMetrics) {
+    const uniform = uniformCellText(cell);
+    const parsed = uniform ? parseDecimalValue(uniform.text) : null;
+    if (uniform && parsed) {
+      const leading = /^\s*/.exec(uniform.text)?.[0] ?? '';
+      const trailing = /\s*$/.exec(uniform.text)?.[0] ?? '';
+      const paragraph = cell.content[0];
+      return (
+        <p
+          key={paragraph.attrs.nodeId}
+          data-node-id={paragraph.attrs.nodeId}
+          style={
+            paragraphStyles.get(paragraph.attrs.nodeId) ??
+            textRulerStyle(paragraph.attrs.textRuler)
+          }
+        >
+          {leading}
+          <span className="kumi-decimal">
+            <span
+              className="kumi-decimal-int"
+              style={{ minWidth: `${decimalMetrics.maxInt}ch` }}
+            >
+              {renderMarkedText(parsed.intPart, uniform.marks, 'dec-int')}
+            </span>
+            {decimalMetrics.maxFrac > 0 && (
+              <span
+                className="kumi-decimal-frac"
+                style={{ minWidth: `${decimalMetrics.maxFrac}ch` }}
+              >
+                {parsed.fracPart
+                  ? renderMarkedText(parsed.fracPart, uniform.marks, 'dec-frac')
+                  : null}
+              </span>
+            )}
+          </span>
+          {trailing}
+        </p>
+      );
+    }
+  }
   return (
     <>
       {cell.content.map((paragraph) => (
@@ -872,17 +956,119 @@ function BlockNode({
     case 'horizontalRule':
       return <hr data-node-id={key} />;
     case 'table': {
-      const columnWidths = tableColumnWidths(node);
+      const ratioWidths = isTableColWidths(node.attrs.colWidths)
+        ? node.attrs.colWidths
+        : null;
+      const columnWidths = ratioWidths ? null : tableColumnWidths(node);
+      const ratioTotal =
+        ratioWidths?.reduce((sum, width) => sum + width, 0) ?? 0;
       const measuredWidth =
         columnWidths?.reduce<number>((sum, width) => sum + (width ?? 0), 0) ??
         0;
       const missingWidthCount =
         columnWidths?.filter((width) => width === null).length ?? 0;
-      const tableWidthStyle = columnWidths
-        ? missingWidthCount === 0
-          ? { width: `${measuredWidth}px` }
-          : { minWidth: `${measuredWidth + 80 * missingWidthCount}px` }
-        : undefined;
+      const configuredWidth =
+        typeof node.attrs.width === 'number' &&
+        node.attrs.width >= 10 &&
+        node.attrs.width <= 100
+          ? `${node.attrs.width}%`
+          : undefined;
+      const tableWidthStyle: CSSProperties | undefined = ratioWidths
+        ? { width: configuredWidth ?? '100%' }
+        : columnWidths
+          ? missingWidthCount === 0
+            ? { width: `${measuredWidth}px`, maxWidth: '100%' }
+            : { minWidth: `${measuredWidth + 80 * missingWidthCount}px` }
+          : configuredWidth
+            ? { width: configuredWidth }
+            : undefined;
+      const { headerRows, bodyRows } = splitTableHeaderRows(node.content);
+      const { positions } = computeTableGridPositions(node.content);
+      const nowrapSet = new Set(node.attrs.nowrapCols ?? []);
+      const resolveCellAlignment = (
+        cell: TableHeaderNode | TableCellNode,
+      ): TableColumnAlignment | null => {
+        if (cell.type === 'tableHeader') {
+          return cell.attrs.align ?? node.attrs.headerAlign ?? null;
+        }
+        const placement = positions.get(cell.attrs.nodeId);
+        return (
+          cell.attrs.align ??
+          (placement && placement.colspan === 1
+            ? (node.attrs.colAlign?.[placement.col] ?? null)
+            : null)
+        );
+      };
+      // Pre-compute max integer and fractional digit widths for each decimal column.
+      const decimalColumns = new Map<number, DecimalColumnMetrics>();
+      for (const row of bodyRows) {
+        for (const cell of row.content ?? []) {
+          if (cell.type !== 'tableCell') continue;
+          const placement = positions.get(cell.attrs.nodeId);
+          if (!placement || placement.colspan !== 1) continue;
+          if (resolveCellAlignment(cell) !== 'decimal') continue;
+          const uniform = uniformCellText(cell);
+          const parsed = uniform ? parseDecimalValue(uniform.text) : null;
+          if (!parsed) continue;
+          const current = decimalColumns.get(placement.col) ?? {
+            maxInt: 0,
+            maxFrac: 0,
+          };
+          decimalColumns.set(placement.col, {
+            maxInt: Math.max(current.maxInt, parsed.intPart.length),
+            maxFrac: Math.max(current.maxFrac, parsed.fracPart.length),
+          });
+        }
+      }
+      const renderRow = (row: (typeof node.content)[number]) => (
+        <tr key={row.attrs.nodeId}>
+          {(row.content ?? []).map((cell) => {
+            const Cell = cell.type === 'tableHeader' ? 'th' : 'td';
+            const placement = positions.get(cell.attrs.nodeId);
+            const effectiveAlign = resolveCellAlignment(cell);
+            const isDecimal =
+              cell.type === 'tableCell' && effectiveAlign === 'decimal';
+            const decimalMetrics =
+              isDecimal && placement && placement.colspan === 1
+                ? decimalColumns.get(placement.col)
+                : undefined;
+            const isNowrap =
+              cell.attrs.nowrap === true ||
+              (placement !== undefined &&
+                placement.colspan === 1 &&
+                nowrapSet.has(placement.col + 1));
+            return (
+              <Cell
+                key={cell.attrs.nodeId}
+                colSpan={cell.attrs.colspan ?? 1}
+                rowSpan={cell.attrs.rowspan ?? 1}
+                data-align={isDecimal ? 'decimal' : undefined}
+                data-explicit-align={
+                  cell.type === 'tableHeader' && effectiveAlign
+                    ? effectiveAlign
+                    : undefined
+                }
+                data-nowrap={isNowrap ? 'true' : undefined}
+                style={{
+                  textAlign:
+                    effectiveAlign && effectiveAlign !== 'decimal'
+                      ? effectiveAlign
+                      : undefined,
+                  backgroundColor: cell.attrs.fill ?? undefined,
+                  color: tableFillTextColor(cell.attrs.fill),
+                  ...tableCellBorderStyle(cell.attrs.borders),
+                }}
+              >
+                <TableCellContent
+                  cell={cell}
+                  resolveImageUrl={resolveImageUrl}
+                  decimalMetrics={decimalMetrics}
+                />
+              </Cell>
+            );
+          })}
+        </tr>
+      );
       return (
         <div
           className="preview-table-wrap"
@@ -890,13 +1076,27 @@ function BlockNode({
           data-node-id={key}
         >
           <table
-            className={columnWidths ? 'preview-table-sized' : undefined}
+            className={
+              ratioWidths || columnWidths ? 'preview-table-sized' : undefined
+            }
             style={tableWidthStyle}
           >
             {(target?.number || node.attrs.caption) && (
               <caption>
                 <Caption node={node} />
               </caption>
+            )}
+            {ratioWidths && ratioTotal > 0 && (
+              <colgroup>
+                {ratioWidths.map((width, index) => (
+                  <col
+                    key={index}
+                    style={{
+                      width: `${Math.round((width / ratioTotal) * 10000) / 100}%`,
+                    }}
+                  />
+                ))}
+              </colgroup>
             )}
             {columnWidths && (
               <colgroup>
@@ -905,33 +1105,10 @@ function BlockNode({
                 ))}
               </colgroup>
             )}
-            <tbody>
-              {node.content.map((row) => (
-                <tr key={row.attrs.nodeId}>
-                  {(row.content ?? []).map((cell) => {
-                    const Cell = cell.type === 'tableHeader' ? 'th' : 'td';
-                    return (
-                      <Cell
-                        key={cell.attrs.nodeId}
-                        colSpan={cell.attrs.colspan ?? 1}
-                        rowSpan={cell.attrs.rowspan ?? 1}
-                        style={{
-                          textAlign: cell.attrs.align ?? undefined,
-                          backgroundColor: cell.attrs.fill ?? undefined,
-                          color: tableFillTextColor(cell.attrs.fill),
-                          ...tableCellBorderStyle(cell.attrs.borders),
-                        }}
-                      >
-                        <TableCellContent
-                          cell={cell}
-                          resolveImageUrl={resolveImageUrl}
-                        />
-                      </Cell>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
+            {headerRows.length > 0 && (
+              <thead>{headerRows.map(renderRow)}</thead>
+            )}
+            {bodyRows.length > 0 && <tbody>{bodyRows.map(renderRow)}</tbody>}
           </table>
           <SharedSource referenceId={node.attrs.sourceReferenceId} />
         </div>
@@ -1028,18 +1205,21 @@ export function DocumentContents({
               <h2>{list.title}</h2>
               {entries.length ? (
                 <ol>
-                  {entries.map((entry) => (
-                    <li key={entry.nodeId} data-toc-level={1}>
-                      <a
-                        href={`#${encodeURIComponent(anchorId(entry.nodeId))}`}
-                      >
-                        {entry.number
-                          ? `${formatSemanticReference(entry, locale)}${entry.title ? (report ? settings.caption_separator : defaultCaptionSeparator) : ''}`
-                          : ''}
-                        {entry.title}
-                      </a>
-                    </li>
-                  ))}
+                  {entries.map((entry) => {
+                    const displayTitle = entry.tocTitle || entry.title;
+                    return (
+                      <li key={entry.nodeId} data-toc-level={1}>
+                        <a
+                          href={`#${encodeURIComponent(anchorId(entry.nodeId))}`}
+                        >
+                          {entry.number
+                            ? `${formatSemanticReference(entry, locale)}${displayTitle ? (report ? settings.caption_separator : defaultCaptionSeparator) : ''}`
+                            : ''}
+                          {displayTitle}
+                        </a>
+                      </li>
+                    );
+                  })}
                 </ol>
               ) : (
                 <p className="document-contents-empty">{emptyMessage}</p>

@@ -646,7 +646,16 @@ export async function exportReportDocx(
                   indent: 0,
                   depth: 0,
                   topLevel: false,
-                  alignment: cell.attrs.align ?? undefined,
+                  alignment: (() => {
+                    const effective = header
+                      ? (cell.attrs.align ?? node.attrs.headerAlign ?? null)
+                      : (cell.attrs.align ??
+                        (span === 1
+                          ? (node.attrs.colAlign?.[position] ?? null)
+                          : null));
+                    if (effective === 'decimal') return AlignmentType.RIGHT;
+                    return effective ?? undefined;
+                  })(),
                   style: header ? styleIds.tableHeader : styleIds.tableText,
                   color: tableFillTextColor(cell.attrs.fill)?.slice(1),
                   // A header row is never left alone at the foot of a page.
@@ -988,7 +997,10 @@ export async function exportReportDocx(
       target.type === 'heading'
         ? `${headingPrefix(target, locale)}${target.title}`
         : joinCaption(
-            [formatSemanticReference(target, locale), target.title],
+            [
+              formatSemanticReference(target, locale),
+              target.tocTitle || target.title,
+            ],
             separator,
           );
     if (report.toc_page_numbers) updateFieldsOnOpen = true;

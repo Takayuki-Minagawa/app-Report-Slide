@@ -116,3 +116,179 @@ export function tableCellBorderStyle(
     }),
   );
 }
+
+export const tableColumnAlignments = [
+  'left',
+  'center',
+  'right',
+  'decimal',
+] as const;
+export type TableColumnAlignment = (typeof tableColumnAlignments)[number];
+
+export const tableHeaderAlignments = ['left', 'center', 'right'] as const;
+export type TableHeaderAlignment = (typeof tableHeaderAlignments)[number];
+
+export function isTableColumnAlignment(
+  value: unknown,
+): value is TableColumnAlignment {
+  return (
+    typeof value === 'string' &&
+    (tableColumnAlignments as readonly string[]).includes(value)
+  );
+}
+
+export function isTableHeaderAlignment(
+  value: unknown,
+): value is TableHeaderAlignment {
+  return (
+    typeof value === 'string' &&
+    (tableHeaderAlignments as readonly string[]).includes(value)
+  );
+}
+
+export function isTableColWidths(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= 100 &&
+    value.every(
+      (entry) =>
+        typeof entry === 'number' &&
+        Number.isFinite(entry) &&
+        entry > 0 &&
+        entry <= 10_000,
+    )
+  );
+}
+
+export function isTableColAlign(
+  value: unknown,
+): value is TableColumnAlignment[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= 100 &&
+    value.every((entry) => isTableColumnAlignment(entry))
+  );
+}
+
+export function isTableNowrapCols(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length >= 1 &&
+    value.length <= 100 &&
+    value.every(
+      (entry) =>
+        typeof entry === 'number' &&
+        Number.isInteger(entry) &&
+        entry >= 1 &&
+        entry <= 100,
+    )
+  );
+}
+
+export interface TableRowLike {
+  content?: Array<{
+    type: 'tableHeader' | 'tableCell';
+    attrs: {
+      nodeId: string;
+      colspan?: number;
+      rowspan?: number;
+    };
+  }>;
+}
+
+/**
+ * Splits leading header rows into `thead` and remaining rows into `tbody`.
+ * Never cuts a header cell's `rowspan` across the `thead`/`tbody` boundary.
+ */
+export function splitTableHeaderRows<T extends TableRowLike>(
+  rows: T[],
+): { headerRows: T[]; bodyRows: T[] } {
+  let count = 0;
+  let maxRowSpanEnd = 0;
+  for (let index = 0; index < rows.length; index += 1) {
+    const cells = rows[index].content ?? [];
+    if (cells.length === 0) {
+      if (index < maxRowSpanEnd) {
+        count = index + 1;
+        continue;
+      }
+      break;
+    }
+    if (cells.some((cell) => cell.type !== 'tableHeader')) break;
+    for (const cell of cells) {
+      maxRowSpanEnd = Math.max(
+        maxRowSpanEnd,
+        index + (cell.attrs.rowspan ?? 1),
+      );
+    }
+    count = index + 1;
+  }
+  if (count === 0 || maxRowSpanEnd > count) {
+    return { headerRows: [], bodyRows: rows };
+  }
+  return {
+    headerRows: rows.slice(0, count),
+    bodyRows: rows.slice(count),
+  };
+}
+
+export interface TableCellPlacement {
+  row: number;
+  col: number;
+  colspan: number;
+  rowspan: number;
+}
+
+/** Computes exact 0-based grid column/row positions for every cell in a table. */
+export function computeTableGridPositions(rows: TableRowLike[]): {
+  positions: Map<string, TableCellPlacement>;
+  columnCount: number;
+} {
+  const occupied: number[] = [];
+  const positions = new Map<string, TableCellPlacement>();
+  let columnCount = 0;
+  rows.forEach((row, rowIndex) => {
+    let col = 0;
+    for (const cell of row.content ?? []) {
+      while ((occupied[col] ?? 0) > rowIndex) col += 1;
+      const colspan = cell.attrs.colspan ?? 1;
+      const rowspan = cell.attrs.rowspan ?? 1;
+      positions.set(cell.attrs.nodeId, {
+        row: rowIndex,
+        col,
+        colspan,
+        rowspan,
+      });
+      for (let offset = 0; offset < colspan; offset += 1) {
+        occupied[col + offset] = rowIndex + rowspan;
+      }
+      col += colspan;
+      columnCount = Math.max(columnCount, col);
+    }
+  });
+  return { positions, columnCount };
+}
+
+const decimalNumberPattern =
+  /^\s*([+\-\u2212\u00b1]?(?:\d{1,3}(?:,\d{3})+|\d+))(\.\d+)?\s*$/;
+
+export interface ParsedDecimal {
+  intPart: string;
+  fracPart: string;
+}
+
+/**
+ * Splits a plain numeric string into integer (with optional sign) and fractional
+ * (with leading decimal point) parts for decimal-point column alignment.
+ * Non-numeric placeholders such as `–`, `-`, `—`, or text return `null`.
+ */
+export function parseDecimalValue(text: string): ParsedDecimal | null {
+  const match = decimalNumberPattern.exec(text);
+  if (!match) return null;
+  return {
+    intPart: match[1],
+    fracPart: match[2] ?? '',
+  };
+}

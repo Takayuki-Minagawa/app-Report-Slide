@@ -15,7 +15,10 @@ Legacy: node render.mjs --input FILE --output FILE [--json-out FILE] [--markdown
 Input: native document JSON or KUMI Markdown (one Report or Slide).
 Batch writes HTML, .kumi.json, .md, .kumi.zip and referenced local assets.
 Options: --assets-dir DIR, --locale ja|en, --check-layout,
-         --check-out FILE, --fail-on-overflow, --help
+         --check-out FILE, --fail-on-overflow, --fail-on-warn, --help
+         --render-pages [all|warn|tables]
+                           Batch (--output-dir) only. Saves PNG page previews under
+                           BASENAME-pages/page-NN.png for visual review (default: all).
          --style FILE.css  Report only. Appended to report_style.css of the document, so
                            every output (HTML, PDF, JSON, Markdown, ZIP) carries the same style.
          --pdf [FILE]      Report only. Prints the inspected layout with Chromium.
@@ -24,11 +27,12 @@ Options: --assets-dir DIR, --locale ja|en, --check-layout,
                            With --output-dir the file is BASENAME.docx (no FILE).
          --check-docx      Converts the Word document with LibreOffice (soffice) and checks
                            contents page numbers, caption numbers and widths. Implies --docx.
---pdf, --docx and --check-docx require: npm run install:browser
+--pdf, --docx, --check-docx and --render-pages require: npm run install:browser
 --check-layout requires: npm run install:browser
 Report report_settings.toc_page_numbers=true automatically checks physical pagination
 and also requires Chromium. Without this setting or --check-layout, no browser is needed.
 --fail-on-overflow implies --check-layout; outputs and findings are saved, exit 2.
+--fail-on-warn implies --check-layout; outputs and findings are saved, exit 2 on warnings or overflow.
 --check-out implies --check-layout. With --output-dir, checks default to BASENAME.layout.json.
 Existing output files are replaced after all exports and checks succeed.
 `;
@@ -50,11 +54,12 @@ function parseArgs(args) {
   const flags = new Set([
     'check-layout',
     'fail-on-overflow',
+    'fail-on-warn',
     'help',
     'check-docx',
   ]);
   // A path in single-file mode; a bare flag with --output-dir.
-  const optionalValues = new Set(['pdf', 'docx']);
+  const optionalValues = new Set(['pdf', 'docx', 'render-pages']);
   const options = {};
   for (let i = 0; i < args.length; i++) {
     const key = args[i].startsWith('--') ? args[i].slice(2) : '';
@@ -98,7 +103,21 @@ function parseArgs(args) {
     if (!options['output-dir'] && options[key] === true)
       throw new Error(`--${key} requires a file name with --output`);
   }
-  if (options['check-out'] || options['fail-on-overflow'])
+  if (options['render-pages']) {
+    if (!options['output-dir'])
+      throw new Error('--render-pages requires --output-dir');
+    const mode =
+      options['render-pages'] === true ? 'all' : options['render-pages'];
+    if (!['all', 'warn', 'tables'].includes(mode))
+      throw new Error('--render-pages must be all, warn, or tables');
+    options['render-pages'] = mode;
+  }
+  if (
+    options['check-out'] ||
+    options['fail-on-overflow'] ||
+    options['fail-on-warn'] ||
+    options['render-pages']
+  )
     options['check-layout'] = true;
   return options;
 }
@@ -350,15 +369,31 @@ async function run() {
     }
     let pages = api.splitRenderedPages(document).length;
     let layout;
+    const pageImageOutputs = [];
     if (options['check-layout'] || physicalPagination || destinations.pdf) {
       const { inspectLayout } = await import('./layout.mjs');
       // The PDF is printed from the very page that was measured.
       const inspected = await inspectLayout(rendered.html, pages, {
         physicalPagination,
         pdf: Boolean(destinations.pdf),
+        renderPages: options['render-pages'] || null,
       });
       content.pdf = inspected.pdf;
       delete inspected.pdf;
+      if (inspected.pageImages) {
+        const pagesDir = join(outputDir, `${stem}-pages`);
+        for (const item of inspected.pageImages) {
+          pageImageOutputs.push({
+            kind: 'page-image',
+            path: join(
+              pagesDir,
+              `page-${String(item.page).padStart(2, '0')}.png`,
+            ),
+            content: item.png,
+          });
+        }
+        delete inspected.pageImages;
+      }
       layout = inspected;
       if (physicalPagination) pages = layout.pagination.pageCount;
       if (destinations.layout)
@@ -383,6 +418,7 @@ async function run() {
         path,
         content: content[kind],
       })),
+      ...pageImageOutputs,
       ...copies,
     ];
     // Recheck after rendering/checking, before starting the file transaction.
@@ -390,6 +426,8 @@ async function run() {
     await writeOutputs(outputs);
     const failedLayout =
       (options['fail-on-overflow'] && layout?.status === 'overflow') ||
+      (options['fail-on-warn'] &&
+        (layout?.status === 'overflow' || (layout?.warningCount ?? 0) > 0)) ||
       docx?.check?.status === 'fail';
     console.log(
       JSON.stringify(
@@ -407,6 +445,9 @@ async function run() {
           sha256: createHash('sha256').update(rendered.html).digest('hex'),
           output: destinations.html,
           outputs: destinations,
+          ...(pageImageOutputs.length > 0 && {
+            page_images: pageImageOutputs.map((item) => item.path),
+          }),
           copied_assets: copies.map((item) => item.path),
           diagnostics: [
             ...parsed.diagnostics,

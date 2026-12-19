@@ -5,20 +5,38 @@ import {
   parseSlideImagePlacement,
   serializeSlideImagePlacement,
 } from '@/src/document/slide-layout';
+import {
+  isTableColAlign,
+  isTableColWidths,
+  isTableColumnAlignment,
+  isTableHeaderAlignment,
+  isTableNowrapCols,
+} from '@/src/document/table';
 import { isTextRuler } from '@/src/document/text-ruler';
 import { isFirstLineIndent } from '@/src/document/paragraph-format';
 import { readFigureEdit } from '@/src/document/figure-edit';
 
+export interface TableExtensionOptions {
+  headerRows?: number;
+  merge?: boolean;
+}
+
+export interface ParsedBlockAttributes {
+  attrs: Record<string, unknown>;
+  tableOptions?: TableExtensionOptions;
+}
+
 /** A strict single-line attribute grammar. Quoted values follow JSON string escaping. */
-export function parseBlockAttributes(
+export function parseBlockAttributesWithOptions(
   source: string,
   node: DocumentNode | undefined,
-): Record<string, unknown> {
+): ParsedBlockAttributes {
   if (!node)
     throw new Error('属性行は段落・見出し・図・表・式の直後に指定してください');
   if (!source.endsWith('}')) throw new Error('属性行の末尾に } が必要です');
   let rest = source.slice(1, -1).trim();
   const attrs: Record<string, unknown> = {};
+  const tableOptions: TableExtensionOptions = {};
   const parsedKeys = new Set<string>();
   while (rest) {
     const match =
@@ -31,11 +49,17 @@ export function parseBlockAttributes(
       ![
         'label',
         'caption',
+        'toc_caption',
         'numbered',
         'toc',
         'appendix',
         'width',
         'align',
+        'cols',
+        'header_align',
+        'nowrap',
+        'header_rows',
+        'merge',
         'slide_layout',
         'text_ruler',
         'first_line_indent',
@@ -96,6 +120,15 @@ export function parseBlockAttributes(
     }
     if (key === 'caption' && node.type === 'heading')
       throw new Error('見出しにはcaptionを指定できません');
+    if (key === 'toc_caption') {
+      if (node.type !== 'figure' && node.type !== 'table')
+        throw new Error('toc_captionは図・表だけに指定できます');
+      if (typeof value !== 'string')
+        throw new Error('toc_captionは文字列で指定してください');
+      attrs.tocCaption = value;
+      rest = rest.slice(match[0].length);
+      continue;
+    }
     if (key === 'toc' || key === 'appendix') {
       if (node.type !== 'heading')
         throw new Error(`${key}は見出しだけに指定できます`);
@@ -151,6 +184,75 @@ export function parseBlockAttributes(
       rest = rest.slice(match[0].length);
       continue;
     }
+    if (key === 'cols') {
+      if (node.type !== 'table' || typeof value !== 'string')
+        throw new Error('colsは表だけに指定できます');
+      const items = value
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (
+        items.length === 0 ||
+        items.some((item) => !/^(?:0|[1-9]\d*)(?:\.\d+)?%?$/.test(item))
+      )
+        throw new Error(
+          'colsは正の数値または%をカンマ区切りで指定してください',
+        );
+      const numbers = items.map((item) => Number(item.replace(/%$/, '')));
+      if (!isTableColWidths(numbers))
+        throw new Error('colsは正の数値（1〜100列）で指定してください');
+      attrs.colWidths = numbers;
+      rest = rest.slice(match[0].length);
+      continue;
+    }
+    if (key === 'header_align') {
+      if (node.type !== 'table' || !isTableHeaderAlignment(value))
+        throw new Error(
+          'header_alignは表にleft・center・rightで指定してください',
+        );
+      attrs.headerAlign = value;
+      rest = rest.slice(match[0].length);
+      continue;
+    }
+    if (key === 'nowrap') {
+      if (node.type !== 'table' || typeof value !== 'string')
+        throw new Error('nowrapは表だけに指定できます');
+      const items = value
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (items.length === 0 || items.some((item) => !/^[1-9]\d*$/.test(item)))
+        throw new Error(
+          'nowrapは1始まりの列番号をカンマ区切りで指定してください',
+        );
+      const cols = [...new Set(items.map(Number))].sort((a, b) => a - b);
+      if (!isTableNowrapCols(cols))
+        throw new Error('nowrapは1〜100の列番号で指定してください');
+      attrs.nowrapCols = cols;
+      rest = rest.slice(match[0].length);
+      continue;
+    }
+    if (key === 'header_rows') {
+      if (
+        node.type !== 'table' ||
+        typeof value !== 'string' ||
+        !/^[1-9]\d*$/.test(value)
+      )
+        throw new Error('header_rowsは表に1以上の整数で指定してください');
+      const count = Number(value);
+      if (count < 1 || count > 20)
+        throw new Error('header_rowsは1〜20の整数で指定してください');
+      tableOptions.headerRows = count;
+      rest = rest.slice(match[0].length);
+      continue;
+    }
+    if (key === 'merge') {
+      if (node.type !== 'table' || (value !== 'true' && value !== 'false'))
+        throw new Error('mergeは表にtrueまたはfalseで指定してください');
+      tableOptions.merge = value === 'true';
+      rest = rest.slice(match[0].length);
+      continue;
+    }
     if (key === 'figure_edit') {
       if (node.type !== 'figure' || typeof value !== 'string')
         throw new Error('figure_editは図だけに指定できます');
@@ -168,25 +270,65 @@ export function parseBlockAttributes(
         throw new Error('numberedにはtrueまたはfalseを指定してください');
       value = value === 'true';
     }
-    if (key === 'width' || key === 'align') {
+    if (key === 'width') {
+      if (node.type !== 'figure' && node.type !== 'table')
+        throw new Error('widthは図・表だけに指定できます');
+      if (typeof value !== 'string' || !/^\d+(?:\.\d+)?%?$/.test(value))
+        throw new Error('widthは10〜100%で指定してください');
+      value = Number(value.replace(/%$/, ''));
+      if ((value as number) < 10 || (value as number) > 100)
+        throw new Error('widthは10〜100%で指定してください');
+    }
+    if (key === 'align') {
+      if (node.type === 'table') {
+        if (typeof value !== 'string')
+          throw new Error(
+            '表のalignはleft・center・right・decimalをカンマ区切りで指定してください',
+          );
+        const items = value
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+        if (
+          items.length === 0 ||
+          !items.every((item) => isTableColumnAlignment(item)) ||
+          !isTableColAlign(items)
+        )
+          throw new Error(
+            '表のalignはleft・center・right・decimalをカンマ区切りで指定してください',
+          );
+        attrs.colAlign = items;
+        rest = rest.slice(match[0].length);
+        continue;
+      }
       if (node.type !== 'figure')
-        throw new Error(`${key}は図だけに指定できます`);
-      if (key === 'width') {
-        if (typeof value !== 'string' || !/^\d+(?:\.\d+)?%?$/.test(value))
-          throw new Error('widthは10〜100%で指定してください');
-        value = Number(value.replace(/%$/, ''));
-        if ((value as number) < 10 || (value as number) > 100)
-          throw new Error('widthは10〜100%で指定してください');
-      } else if (!['left', 'center', 'right'].includes(String(value)))
+        throw new Error('alignは図・表だけに指定できます');
+      if (!['left', 'center', 'right'].includes(String(value)))
         throw new Error('alignはleft・center・rightで指定してください');
     }
     attrs[key] = value;
     rest = rest.slice(match[0].length);
   }
-  return attrs;
+  return {
+    attrs,
+    ...(tableOptions.headerRows !== undefined ||
+    tableOptions.merge !== undefined
+      ? { tableOptions }
+      : {}),
+  };
 }
 
-export function serializeBlockAttributes(node: DocumentNode): string {
+export function parseBlockAttributes(
+  source: string,
+  node: DocumentNode | undefined,
+): Record<string, unknown> {
+  return parseBlockAttributesWithOptions(source, node).attrs;
+}
+
+export function serializeBlockAttributes(
+  node: DocumentNode,
+  tableOptions?: TableExtensionOptions,
+): string {
   const attrs: string[] = [];
   if (node.attrs.blockLayout)
     attrs.push(
@@ -210,10 +352,25 @@ export function serializeBlockAttributes(node: DocumentNode): string {
       `first_line_indent=${indent.mode === 'inherit' ? 'inherit' : indent.value}`,
     );
   }
-  if (node.type === 'table' && node.attrs.sourceReferenceId)
-    attrs.push(
-      `source_reference=${JSON.stringify(node.attrs.sourceReferenceId)}`,
-    );
+  if (node.type === 'table') {
+    if (node.attrs.sourceReferenceId)
+      attrs.push(
+        `source_reference=${JSON.stringify(node.attrs.sourceReferenceId)}`,
+      );
+    if (typeof node.attrs.width === 'number' && node.attrs.width !== 100)
+      attrs.push(`width=${node.attrs.width}%`);
+    if (isTableColWidths(node.attrs.colWidths))
+      attrs.push(`cols=${JSON.stringify(node.attrs.colWidths.join(', '))}`);
+    if (isTableColAlign(node.attrs.colAlign))
+      attrs.push(`align=${JSON.stringify(node.attrs.colAlign.join(', '))}`);
+    if (isTableHeaderAlignment(node.attrs.headerAlign))
+      attrs.push(`header_align=${node.attrs.headerAlign}`);
+    if (isTableNowrapCols(node.attrs.nowrapCols))
+      attrs.push(`nowrap=${JSON.stringify(node.attrs.nowrapCols.join(', '))}`);
+    if (tableOptions?.headerRows && tableOptions.headerRows > 1)
+      attrs.push(`header_rows=${tableOptions.headerRows}`);
+    if (tableOptions?.merge) attrs.push('merge=true');
+  }
   if (node.type === 'figure') {
     if (node.attrs.figureEdit)
       attrs.push(
@@ -228,6 +385,11 @@ export function serializeBlockAttributes(node: DocumentNode): string {
   }
   if (semanticTypes.has(node.type) && node.attrs.caption != null)
     attrs.push(`caption=${JSON.stringify(node.attrs.caption)}`);
+  if (
+    (node.type === 'figure' || node.type === 'table') &&
+    node.attrs.tocCaption != null
+  )
+    attrs.push(`toc_caption=${JSON.stringify(node.attrs.tocCaption)}`);
   if (semanticTypes.has(node.type) && node.attrs.numbered != null)
     attrs.push(`numbered=${node.attrs.numbered}`);
   if (node.type === 'heading') {

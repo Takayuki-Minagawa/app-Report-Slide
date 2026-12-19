@@ -30,6 +30,7 @@ export interface SemanticTarget {
   label?: string;
   number?: string;
   title: string;
+  tocTitle?: string;
   referenceText: string;
   level?: number;
   headingKind?: 'section' | 'chapter' | 'appendix';
@@ -83,7 +84,7 @@ export function analyzeDocument(document: DocumentData): DocumentAnalysis {
   for (const node of walkDocumentTree(document.children)) {
     if (node.type === 'reference') references.add(node.attrs.target);
     if (isSemanticNode(node)) {
-      const { label, caption, numbered, nodeId } = node.attrs;
+      const { label, caption, tocCaption, numbered, nodeId } = node.attrs;
       let number: string | undefined;
       let title = caption || label || '';
       let prefix = '';
@@ -177,6 +178,7 @@ export function analyzeDocument(document: DocumentData): DocumentAnalysis {
         label: label || undefined,
         number,
         title,
+        ...(tocCaption ? { tocTitle: tocCaption } : {}),
         level,
         ...(headingKind ? { headingKind } : {}),
         referenceText: number

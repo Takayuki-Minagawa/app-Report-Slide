@@ -211,7 +211,7 @@ export function createMarkdownIt(): MarkdownIt {
           .trim();
       const line = lineAt(startLine);
       const attributes =
-        /^\{(?:#|(?:label|caption|numbered|toc|appendix|width|align|slide_layout|text_ruler|first_line_indent|figure_edit|source_reference|block_layout)=)/.test(
+        /^\{(?:#|(?:label|caption|toc_caption|numbered|toc|appendix|width|align|cols|header_align|nowrap|header_rows|merge|slide_layout|text_ruler|first_line_indent|figure_edit|source_reference|block_layout)=)/.test(
           line,
         );
       const pageBreak = /^:::\s+(pagebreak|slidebreak)\s*$/.exec(line);
@@ -312,6 +312,29 @@ export function createMarkdownIt(): MarkdownIt {
     state.pos = start + canonicalHardBreakMarker.length;
     return true;
   });
+
+  // Safe explicit line break (<br> / <br/> / <br />) for compact table headers and cells.
+  markdown.inline.ruler.after(
+    'kumi_hard_break',
+    'kumi_br_tag',
+    (state, silent) => {
+      const start = state.pos;
+      if (
+        state.src.charCodeAt(start) !== 0x3c /* < */ ||
+        isEscaped(state.src, start)
+      ) {
+        return false;
+      }
+      const match = /^<br\s*\/?>/i.exec(state.src.slice(start, start + 12));
+      if (!match) return false;
+      if (!silent) {
+        const token = state.push('hardbreak', 'br', 0);
+        token.markup = match[0];
+      }
+      state.pos = start + match[0].length;
+      return true;
+    },
+  );
 
   markdown.inline.ruler.after('escape', 'math_inline', (state, silent) => {
     const start = state.pos;

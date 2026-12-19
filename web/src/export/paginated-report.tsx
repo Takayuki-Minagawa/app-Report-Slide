@@ -27,6 +27,7 @@ import { offlinePrintFonts } from './print-fonts';
 import { ReaderDetails, ReaderDialog } from './reader-content';
 import readerStyles from './reader.css?raw';
 import readerSource from './reader.js?raw';
+import { layoutQualitySource } from './layout-inspection';
 import paginationRuntime from './report-pagination-runtime.js?raw';
 
 /** One browser layout is shared by the preview, standalone HTML, print and raster PDF. */
@@ -89,8 +90,8 @@ ${documentStyles}
 .document-renderer p{orphans:2;widows:2}
 .document-renderer figure,.equation-body,.document-toc li{break-inside:avoid}
 .report-layout .preview-table-wrap{overflow:visible}thead{display:table-header-group;break-inside:avoid}tr{break-inside:avoid}
-.document-toc a{display:flex;align-items:baseline;gap:.5em;text-decoration:none}
-.kumi-toc-title{min-width:0}.kumi-toc-leader{flex:1;min-width:1em;border-bottom:1px dotted #a8b4be}
+.document-toc a{display:flex;align-items:flex-end;gap:.5em;text-decoration:none}
+.kumi-toc-title{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}.kumi-toc-leader{flex:1 0 1.5em;min-width:1.5em;margin-bottom:.35em;border-bottom:1px dotted #a8b4be}
 .kumi-toc-page{flex:0 0 ${tocNumberWidth}em;width:${tocNumberWidth}em;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .kumi-physical-footer{position:absolute;bottom:${Math.max(1, bottomMargin / 2 - 1.5)}mm;${footerPosition};font:9pt 'Noto Serif JP',serif;line-height:1;white-space:nowrap}
 .report-layout table>caption{break-after:avoid}
@@ -107,7 +108,7 @@ ${readerStyles}
 .reader-details{padding:16px}
 @media print{body{background:white}.report-tools,.reader-details,.reader-zoom-button{display:none!important}.pagedjs_pages{display:block;padding:0;min-width:0}.pagedjs_page{margin:0;box-shadow:none;break-after:page}.pagedjs_page:last-child{break-after:auto}html:not([data-kumi-pagination=ready]) .report-pages{display:none}.pagination-status{color:black}}
 `;
-  const source = `${pagedSource}\n${paginationRuntime}\nwindow.kumiPaginationReady.then(() => {\n${readerSource}\n}).catch(() => {});`;
+  const source = `${pagedSource}\n${layoutQualitySource}\n${paginationRuntime}\nwindow.kumiPaginationReady.then(() => {\n${readerSource}\n}).catch(() => {});`;
   const { script, policy } = await hashedInlineScript(
     source.replace(/<\/script/gi, '<\\/script'),
   );

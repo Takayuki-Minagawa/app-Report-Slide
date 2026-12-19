@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 export async function inspectLayout(
   html,
   expectedPages,
-  { physicalPagination = false, pdf = false } = {},
+  { physicalPagination = false, pdf = false, renderPages = null } = {},
 ) {
   const browser = await chromium.launch({ headless: true });
   try {
@@ -109,16 +109,60 @@ export async function inspectLayout(
       throw new Error(
         `Layout inspection did not measure every page (${result.pages.length}/${measuredPages}, ${result.status})`,
       );
+    const pdfBytes = pdf
+      ? await page.pdf({
+          preferCSSPageSize: true,
+          printBackground: true,
+        })
+      : undefined;
+    let pageImages;
+    if (renderPages) {
+      await page.evaluate(() => {
+        for (const chrome of document.querySelectorAll(
+          '.report-tools, .reader-details, .deck-controls',
+        )) {
+          chrome.style.display = 'none';
+        }
+      });
+      const selector = physicalPagination
+        ? '.pagedjs_page'
+        : '.report-sheet, .slide-preview[data-page]';
+      const tablePages =
+        renderPages === 'tables'
+          ? new Set(
+              await page.evaluate((sel) => {
+                const indices = [];
+                [...document.querySelectorAll(sel)].forEach((el, idx) => {
+                  if (el.querySelector('table')) indices.push(idx + 1);
+                });
+                return indices;
+              }, selector),
+            )
+          : null;
+      const locator = page.locator(selector);
+      const total = await locator.count();
+      pageImages = [];
+      for (let i = 0; i < total; i += 1) {
+        const pageNumber = i + 1;
+        const pageResult = result.pages[i];
+        const include =
+          renderPages === 'all' ||
+          (renderPages === 'warn' &&
+            Boolean(
+              pageResult?.issues?.length || pageResult?.warnings?.length,
+            )) ||
+          (renderPages === 'tables' && tablePages?.has(pageNumber));
+        if (!include) continue;
+        const png = await locator.nth(i).screenshot({ type: 'png' });
+        pageImages.push({ page: pageNumber, png });
+      }
+    }
     return {
       ...result,
       ...(pagination && { pagination }),
       // Printed after measuring, from the same completed layout.
-      ...(pdf && {
-        pdf: await page.pdf({
-          preferCSSPageSize: true,
-          printBackground: true,
-        }),
-      }),
+      ...(pdfBytes && { pdf: pdfBytes }),
+      ...(pageImages && { pageImages }),
       browser: 'chromium',
       browserVersion: browser.version(),
       viewport: { width: 1440, height: 1000 },

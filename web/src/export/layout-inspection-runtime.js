@@ -13,9 +13,11 @@
   };
 
   window.kumiInspectDocumentLayout = () => {
-    const pages = [
+    const pageElements = [
       ...document.querySelectorAll('.report-sheet, .slide-preview[data-page]'),
-    ].map((page, index) => {
+    ];
+    const qualityEntries = [];
+    const pages = pageElements.map((page, index) => {
       const report = page.classList.contains('report-sheet');
       const article = report ? page.querySelector('.report-layout') : page;
       const box = page.getBoundingClientRect();
@@ -36,7 +38,42 @@
             ? rounded(heightLimit)
             : null,
         issues,
+        warnings: [],
       };
+      const kind = report ? article?.dataset.reportPageKind || 'body' : 'slide';
+      const contentBox = (() => {
+        if (!report || !article) return box;
+        const renderer = article.querySelector('.document-renderer');
+        if (renderer) {
+          const rBox = renderer.getBoundingClientRect();
+          if (rBox.width > 0 && rBox.height > 0) return rBox;
+        }
+        const aStyle = getComputedStyle(article);
+        const pt = Number.parseFloat(aStyle.paddingTop) || 0;
+        const pr = Number.parseFloat(aStyle.paddingRight) || 0;
+        const pb = Number.parseFloat(aStyle.paddingBottom) || 0;
+        const pl = Number.parseFloat(aStyle.paddingLeft) || 0;
+        return {
+          left: box.left + pl,
+          right: box.right - pr,
+          top: box.top + pt,
+          bottom:
+            box.top +
+            (Number.isFinite(heightLimit) ? heightLimit : box.height) -
+            pb,
+          width: Math.max(0, box.width - pl - pr),
+          height: Math.max(
+            0,
+            (Number.isFinite(heightLimit) ? heightLimit : box.height) - pt - pb,
+          ),
+        };
+      })();
+      qualityEntries.push({
+        pageElement: page,
+        contentElement: article,
+        kind,
+        contentBounds: contentBox,
+      });
       // Comparing transformed DOMRects with untransformed scroll/client sizes
       // is invalid. The batch runner shows all slides at their native size.
       if (
@@ -197,6 +234,19 @@
           : 'pass';
       return result;
     });
+    if (typeof window.__kumiInspectReportQuality === 'function') {
+      const measuredEntries = qualityEntries.map((entry, idx) =>
+        pages[idx].status === 'unmeasured' ? null : entry,
+      );
+      const warningsByPage = window.__kumiInspectReportQuality(measuredEntries);
+      pages.forEach((pageResult, idx) => {
+        pageResult.warnings = warningsByPage[idx] || [];
+      });
+    }
+    const warningCount = pages.reduce(
+      (sum, pageResult) => sum + (pageResult.warnings?.length || 0),
+      0,
+    );
     return {
       schemaVersion: 1,
       status:
@@ -206,6 +256,7 @@
             ? 'overflow'
             : 'pass',
       tolerancePx,
+      warningCount,
       pages,
     };
   };

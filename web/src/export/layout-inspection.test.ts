@@ -312,4 +312,66 @@ describe('standalone page layout inspection', () => {
     });
     expect(result.pages[1].status).toBe('unmeasured');
   });
+
+  it('reports non-fatal typography quality warnings without changing pass status', () => {
+    const page1 = report(
+      1000,
+      '<div class="document-renderer">' +
+        '<div class="preview-table-wrap" data-node-id="tab-1">' +
+        '<table style="width:400px"><thead><tr><th data-node-id="th-1" style="text-align:left;vertical-align:top"><p style="font-size:14px;line-height:20px">非常に長い見出し</p></th></tr></thead>' +
+        '<tbody><tr><td data-node-id="td-1" data-nowrap="true"><p style="font-size:14px;line-height:20px">NO1</p></td></tr></tbody></table>' +
+        '</div>' +
+        '<p data-node-id="tight-p">表直下の密着段落</p>' +
+        '</div>',
+    );
+    const page2 = report(
+      1000,
+      '<div class="document-renderer"><div class="preview-table-wrap" data-node-id="tab-2"><p>次ページの表</p></div></div>',
+    );
+    const renderer1 = page1.querySelector('.document-renderer')!;
+    measure(renderer1, { width: 640, height: 900, left: 30, top: 40 });
+    const wrap1 = page1.querySelector('.preview-table-wrap')!;
+    measure(wrap1, { width: 640, height: 120, left: 30, top: 40 });
+    const table1 = page1.querySelector('table')!;
+    measure(table1, { width: 400, height: 120, left: 30, top: 40 });
+    const th1 = page1.querySelector('th')!;
+    measure(th1, { width: 120, height: 64, left: 30, top: 40 });
+    measure(th1.querySelector('p')!, {
+      width: 100,
+      height: 60,
+      left: 35,
+      top: 42,
+    });
+    const td1 = page1.querySelector('td')!;
+    measure(td1, { width: 120, height: 48, left: 30, top: 104 });
+    measure(td1.querySelector('p')!, {
+      width: 100,
+      height: 44,
+      left: 35,
+      top: 106,
+    });
+    const tightP = page1.querySelector('#tight-p, [data-node-id="tight-p"]')!;
+    measure(tightP, { width: 640, height: 22, left: 30, top: 161 });
+
+    const renderer2 = page2.querySelector('.document-renderer')!;
+    measure(renderer2, { width: 640, height: 900, left: 30, top: 40 });
+    measure(page2.querySelector('.preview-table-wrap')!, {
+      width: 640,
+      height: 200,
+      left: 30,
+      top: 40,
+    });
+
+    const result = window.kumiInspectDocumentLayout();
+    expect(result.status).toBe('pass');
+    expect(result.pages[0].issues).toEqual([]);
+    const codes = (result.pages[0].warnings ?? []).map((w) => w.code);
+    expect(codes).toContain('table-overflow-or-float');
+    expect(codes).toContain('table-header-cramped');
+    expect(codes).toContain('table-header-alignment');
+    expect(codes).toContain('table-unexpected-wrap');
+    expect(codes).toContain('adjacent-block-tight-gap');
+    expect(codes).toContain('excessive-page-blank');
+    expect(result.warningCount).toBeGreaterThanOrEqual(6);
+  });
 });

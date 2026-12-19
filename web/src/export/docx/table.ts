@@ -4,6 +4,7 @@ import {
   type DocumentNode,
   type TableNode,
 } from '@/src/document/model';
+import { isTableColWidths } from '@/src/document/table';
 import type { ResolvedReportStyle } from '@/src/document/report-style';
 import { hex } from './styles';
 
@@ -75,7 +76,13 @@ export function tableGrid(node: TableNode, available: number): TableGrid {
     }
   });
   const count = occupied.length;
-  const pixels = available / 15;
+  const targetAvailable =
+    typeof node.attrs.width === 'number' &&
+    node.attrs.width >= 10 &&
+    node.attrs.width <= 100
+      ? Math.round((available * node.attrs.width) / 100)
+      : available;
+  const pixels = targetAvailable / 15;
   let widths: number[];
   if (sizes.some((size) => size !== undefined)) {
     const fallback = pixels / count;
@@ -83,6 +90,16 @@ export function tableGrid(node: TableNode, available: number): TableGrid {
       { length: count },
       (_, index) => sizes[index] ?? fallback,
     );
+  } else if (isTableColWidths(node.attrs.colWidths)) {
+    const ratios = node.attrs.colWidths;
+    const fallback =
+      ratios.reduce((sum, weight) => sum + weight, 0) / ratios.length;
+    const weights = Array.from(
+      { length: count },
+      (_, index) => ratios[index] ?? fallback,
+    );
+    const sum = weights.reduce((value, weight) => value + weight, 0);
+    widths = weights.map((weight) => (pixels * weight) / sum);
   } else {
     // Two characters of padding; no column below 8% or above 60% of the weight.
     const weights = Array.from(
@@ -97,7 +114,7 @@ export function tableGrid(node: TableNode, available: number): TableGrid {
     widths = bounded.map((weight) => (pixels * weight) / sum);
   }
   const total = widths.reduce((sum, width) => sum + width, 0);
-  const scale = Math.min(15, available / total);
+  const scale = Math.min(15, targetAvailable / total);
   return {
     positions,
     widths: widths.map((width) => Math.round(width * scale)),

@@ -122,6 +122,11 @@ ${slide ? '' : reportDocumentCss(document.metadata)}
   for (const body of printable.querySelectorAll<HTMLTableSectionElement>(
     slide ? ':not(*)' : 'table > tbody',
   )) {
+    if (
+      body.parentElement instanceof HTMLTableElement &&
+      body.parentElement.tHead
+    )
+      continue;
     const headers: HTMLTableRowElement[] = [];
     for (const row of body.rows) {
       if (

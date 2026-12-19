@@ -1,7 +1,11 @@
 import { resolveDocumentTheme } from './metadata';
 import type { PageSettings } from './page-settings';
 import type { ReportSettings } from './report-settings';
-import type { TableCellBorders } from './table';
+import type {
+  TableCellBorders,
+  TableColumnAlignment,
+  TableHeaderAlignment,
+} from './table';
 import type { TextRuler } from './text-ruler';
 import type { FirstLineIndent } from './paragraph-format';
 import type { FigureEdit } from './figure-edit';
@@ -103,6 +107,7 @@ export function isCalloutType(value: unknown): value is CalloutType {
 export interface SemanticAttributes {
   label?: string | null;
   caption?: string | null;
+  tocCaption?: string | null;
   numbered?: boolean | null;
 }
 
@@ -235,7 +240,14 @@ export interface SpeakerNotesNode extends IdentifiedNode {
 
 export interface TableNode extends IdentifiedNode {
   type: 'table';
-  attrs: IdentifiedNode['attrs'] & { sourceReferenceId?: string | null };
+  attrs: IdentifiedNode['attrs'] & {
+    sourceReferenceId?: string | null;
+    width?: number | null;
+    colWidths?: number[] | null;
+    colAlign?: TableColumnAlignment[] | null;
+    headerAlign?: TableHeaderAlignment | null;
+    nowrapCols?: number[] | null;
+  };
   content: TableRowNode[];
 }
 
@@ -249,6 +261,7 @@ export interface TableHeaderNode extends IdentifiedNode {
   type: 'tableHeader';
   attrs: IdentifiedNode['attrs'] & {
     align: 'left' | 'center' | 'right' | null;
+    nowrap?: boolean | null;
     borders?: TableCellBorders | null;
     fill?: string | null;
     colspan?: number;
@@ -261,7 +274,8 @@ export interface TableHeaderNode extends IdentifiedNode {
 export interface TableCellNode extends IdentifiedNode {
   type: 'tableCell';
   attrs: IdentifiedNode['attrs'] & {
-    align: 'left' | 'center' | 'right' | null;
+    align: TableColumnAlignment | null;
+    nowrap?: boolean | null;
     borders?: TableCellBorders | null;
     fill?: string | null;
     colspan?: number;

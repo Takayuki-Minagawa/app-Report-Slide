@@ -15,7 +15,11 @@ import type {
 import { slideDesignMetadataForMarkdown } from '@/src/document/slide-design';
 import { syncReaderSupplementPositions } from '@/src/document/reader-supplement';
 import { validateDocumentData } from '@/src/document/validation';
-import { isTableCellBorders } from '@/src/document/table';
+import {
+  computeTableGridPositions,
+  isTableCellBorders,
+  splitTableHeaderRows,
+} from '@/src/document/table';
 import { isSafeResourceUrl } from '@/src/security/resource-url';
 
 import {
@@ -218,6 +222,19 @@ function serializeListItem(item: ListItemNode, prefix: string): string {
     .join('\n');
 }
 
+function serializeTableCellInline(nodes: InlineNode[] | undefined): string {
+  return (nodes ?? [])
+    .map((node) =>
+      node.type === 'hardBreak' ? '<br>' : serializeInlineNode(node),
+    )
+    .map((part, index, parts) =>
+      part.endsWith('^') && parts[index + 1]?.startsWith('[')
+        ? `${part.slice(0, -1)}\\^`
+        : part,
+    )
+    .join('');
+}
+
 function tableCellText(cell: TableCellNode | TableHeaderNode): string {
   if (cell.content.length !== 1) {
     throw new MarkdownSerializationError(
@@ -225,7 +242,7 @@ function tableCellText(cell: TableCellNode | TableHeaderNode): string {
       'Markdown表の各セルは1つの段落だけを含められます',
     );
   }
-  const serialized = serializeInline(cell.content[0].content);
+  const serialized = serializeTableCellInline(cell.content[0].content);
   if (serialized.includes('\n')) {
     throw new MarkdownSerializationError(
       'markdown.table-hard-break',
@@ -235,8 +252,10 @@ function tableCellText(cell: TableCellNode | TableHeaderNode): string {
   return serialized.replace(/\|/g, '\\|').trim();
 }
 
-function tableAlignment(cell: TableHeaderNode): string {
-  switch (cell.attrs.align) {
+function tableAlignmentMarker(
+  alignment: 'left' | 'center' | 'right' | null,
+): string {
+  switch (alignment) {
     case 'center':
       return ':---:';
     case 'right':
@@ -248,41 +267,106 @@ function tableAlignment(cell: TableHeaderNode): string {
   }
 }
 
-function canUsePipeTable(table: TableNode): boolean {
-  const firstRow = table.content[0];
-  const firstCells = firstRow?.content;
-  if (!firstCells || firstCells.length === 0) return false;
+interface PipeTablePlan {
+  headerRows: number;
+  hasMerge: boolean;
+  alignments: Array<'left' | 'center' | 'right' | null>;
+  rows: string[][];
+}
 
-  const columnCount = firstCells.length;
-  for (const [rowIndex, row] of table.content.entries()) {
-    const cells = row.content ?? [];
-    if (
-      cells.length !== columnCount ||
-      cells.some(
-        (cell, columnIndex) =>
-          cell.type !== (rowIndex === 0 ? 'tableHeader' : 'tableCell') ||
-          (rowIndex > 0 &&
-            cell.attrs.align !== firstCells[columnIndex].attrs.align) ||
-          (cell.attrs.colspan ?? 1) !== 1 ||
-          (cell.attrs.rowspan ?? 1) !== 1 ||
-          (cell.attrs.colwidth !== undefined && cell.attrs.colwidth !== null) ||
-          (cell.attrs.borders !== undefined &&
-            cell.attrs.borders !== null &&
-            isTableCellBorders(cell.attrs.borders)) ||
-          cell.attrs.fill != null ||
-          cell.content.length !== 1 ||
-          cell.content[0].attrs.textRuler != null ||
-          cell.content[0].attrs.firstLineIndent != null ||
-          cell.content[0].attrs.blockLayout != null ||
-          cell.content[0].content?.some(
-            (inline) => inline.type === 'hardBreak',
-          ),
-      )
-    ) {
-      return false;
+function isPlainMergeSentinel(cell: TableCellNode | TableHeaderNode): boolean {
+  if (cell.content.length !== 1) return false;
+  const inline = cell.content[0].content;
+  if (!inline || inline.length !== 1) return false;
+  const first = inline[0];
+  if (first.type !== 'text' || first.marks?.length) return false;
+  const trimmed = first.text.trim();
+  return trimmed === '<' || trimmed === '^';
+}
+
+function buildPipeTablePlan(table: TableNode): PipeTablePlan | null {
+  const { headerRows, bodyRows } = splitTableHeaderRows(table.content);
+  if (headerRows.length === 0) return null;
+
+  // Ensure body rows contain no tableHeader cells.
+  for (const row of bodyRows) {
+    if ((row.content ?? []).some((cell) => cell.type === 'tableHeader')) {
+      return null;
     }
   }
-  return true;
+
+  const { positions, columnCount } = computeTableGridPositions(table.content);
+  if (columnCount === 0) return null;
+
+  const alignments: Array<'left' | 'center' | 'right' | null | undefined> =
+    Array.from({ length: columnCount }, () => undefined);
+  let hasMerge = false;
+
+  for (const row of table.content) {
+    for (const cell of row.content ?? []) {
+      const placement = positions.get(cell.attrs.nodeId);
+      if (!placement) return null;
+      const colspan = placement.colspan;
+      const rowspan = placement.rowspan;
+      if (colspan > 1 || rowspan > 1) hasMerge = true;
+
+      if (
+        cell.attrs.align === 'decimal' ||
+        cell.attrs.nowrap != null ||
+        (cell.attrs.colwidth !== undefined && cell.attrs.colwidth !== null) ||
+        (cell.attrs.borders !== undefined &&
+          cell.attrs.borders !== null &&
+          isTableCellBorders(cell.attrs.borders)) ||
+        cell.attrs.fill != null ||
+        cell.content.length !== 1 ||
+        cell.content[0].attrs.textRuler != null ||
+        cell.content[0].attrs.firstLineIndent != null ||
+        cell.content[0].attrs.blockLayout != null
+      ) {
+        return null;
+      }
+
+      const align = cell.attrs.align ?? null;
+      for (let offset = 0; offset < colspan; offset += 1) {
+        const col = placement.col + offset;
+        if (alignments[col] === undefined) alignments[col] = align;
+        else if (alignments[col] !== align) return null;
+      }
+    }
+  }
+
+  if (hasMerge) {
+    for (const row of table.content) {
+      for (const cell of row.content ?? []) {
+        if (isPlainMergeSentinel(cell)) return null;
+      }
+    }
+  }
+
+  const grid: string[][] = Array.from({ length: table.content.length }, () =>
+    Array.from({ length: columnCount }, () => ''),
+  );
+  for (const row of table.content) {
+    for (const cell of row.content ?? []) {
+      const placement = positions.get(cell.attrs.nodeId)!;
+      grid[placement.row][placement.col] = tableCellText(cell);
+      for (let c = 1; c < placement.colspan; c += 1) {
+        grid[placement.row][placement.col + c] = '<';
+      }
+      for (let r = 1; r < placement.rowspan; r += 1) {
+        for (let c = 0; c < placement.colspan; c += 1) {
+          grid[placement.row + r][placement.col + c] = '^';
+        }
+      }
+    }
+  }
+
+  return {
+    headerRows: headerRows.length,
+    hasMerge,
+    alignments: alignments.map((align) => align ?? null),
+    rows: grid,
+  };
 }
 
 function serializeAdvancedTable(table: TableNode): string {
@@ -294,27 +378,17 @@ function serializeAdvancedTable(table: TableNode): string {
   return ['::: kumi-table', serialized, ':::'].join('\n');
 }
 
-function serializeTable(table: TableNode): string {
-  if (!canUsePipeTable(table)) return serializeAdvancedTable(table);
-  const firstRow = table.content[0]!;
-  const firstCells = firstRow.content ?? [];
+function serializeTable(table: TableNode, plan?: PipeTablePlan | null): string {
+  const resolved = plan === undefined ? buildPipeTablePlan(table) : plan;
+  if (!resolved) return serializeAdvancedTable(table);
 
-  const headers = firstCells.map((cell) =>
-    tableCellText(cell as TableHeaderNode),
-  );
-  const alignments = firstCells.map((cell) =>
-    tableAlignment(cell as TableHeaderNode),
-  );
-  const rows = table.content
-    .slice(1)
-    .map((row) =>
-      (row.content ?? []).map((cell) => tableCellText(cell as TableCellNode)),
-    );
+  const [firstRow, ...restRows] = resolved.rows;
+  const separator = resolved.alignments.map(tableAlignmentMarker);
 
   return [
-    `| ${headers.join(' | ')} |`,
-    `| ${alignments.join(' | ')} |`,
-    ...rows.map((row) => `| ${row.join(' | ')} |`),
+    `| ${firstRow.join(' | ')} |`,
+    `| ${separator.join(' | ')} |`,
+    ...restRows.map((row) => `| ${row.join(' | ')} |`),
   ].join('\n');
 }
 
@@ -405,11 +479,18 @@ function serializeNode(node: DocumentNode): string {
 function serializeBlocks(nodes: DocumentNode[]): string {
   return nodes
     .map((node) => {
+      if (node.type === 'table') {
+        const plan = buildPipeTablePlan(node);
+        const attributes = plan
+          ? serializeBlockAttributes(node, {
+              headerRows: plan.headerRows > 1 ? plan.headerRows : undefined,
+              merge: plan.hasMerge || undefined,
+            })
+          : '';
+        return serializeTable(node, plan) + attributes;
+      }
       const attributes =
-        (node.type === 'table' && !canUsePipeTable(node)) ||
-        node.type === 'chart'
-          ? ''
-          : serializeBlockAttributes(node);
+        node.type === 'chart' ? '' : serializeBlockAttributes(node);
       return serializeNode(node) + attributes;
     })
     .join('\n\n');

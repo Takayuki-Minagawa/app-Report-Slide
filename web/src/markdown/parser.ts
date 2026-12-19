@@ -37,7 +37,10 @@ import { isSafeResourceUrl } from '@/src/security/resource-url';
 import { createMarkdownIt, ignoredFootnoteDefinitions } from './dialect';
 import { MarkdownImportError, type MarkdownDiagnostic } from './diagnostics';
 import { parseFrontMatter } from './frontmatter';
-import { parseBlockAttributes } from './attributes';
+import {
+  parseBlockAttributesWithOptions,
+  type TableExtensionOptions,
+} from './attributes';
 import { inlineImageMarker, emptyParagraphMarker } from './syntax';
 
 type MarkdownToken = ReturnType<
@@ -543,6 +546,159 @@ function parseList(
   };
 }
 
+function cellMergeSentinel(
+  cell: TableHeaderNode | TableCellNode,
+): '<' | '^' | null {
+  if (cell.content.length !== 1) return null;
+  const inline = cell.content[0].content;
+  if (!inline || inline.length !== 1) return null;
+  const first = inline[0];
+  if (first.type !== 'text' || first.marks?.length) return null;
+  const trimmed = first.text.trim();
+  return trimmed === '<' || trimmed === '^' ? trimmed : null;
+}
+
+function applyPipeTableExtensions(
+  table: TableNode,
+  options: TableExtensionOptions,
+): void {
+  if (options.headerRows !== undefined) {
+    if (options.headerRows > table.content.length) {
+      throw new Error(
+        `header_rows(${options.headerRows})が表の行数(${table.content.length})を超えています`,
+      );
+    }
+    table.content.forEach((row, rowIndex) => {
+      const targetType =
+        rowIndex < options.headerRows! ? 'tableHeader' : 'tableCell';
+      row.content = (row.content ?? []).map((cell) => {
+        if (targetType === 'tableHeader') {
+          return {
+            ...cell,
+            type: 'tableHeader',
+            attrs: {
+              ...cell.attrs,
+              align: cell.attrs.align === 'decimal' ? null : cell.attrs.align,
+            },
+          };
+        }
+        return {
+          ...cell,
+          type: 'tableCell',
+        };
+      });
+    });
+  }
+
+  if (!options.merge) return;
+
+  interface MergeOwner {
+    cell: TableHeaderNode | TableCellNode;
+    row: number;
+    col: number;
+    colspan: number;
+    rowspan: number;
+  }
+
+  const rowCount = table.content.length;
+  const colCount = table.content[0]?.content?.length ?? 0;
+  if (rowCount === 0 || colCount === 0) return;
+
+  const grid: Array<Array<MergeOwner | undefined>> = Array.from(
+    { length: rowCount },
+    () => Array.from({ length: colCount }, () => undefined),
+  );
+  const owners: MergeOwner[] = [];
+  const nextRows: Array<Array<TableHeaderNode | TableCellNode>> = [];
+
+  for (let r = 0; r < rowCount; r += 1) {
+    const cells = table.content[r].content ?? [];
+    if (cells.length !== colCount) {
+      throw new Error('merge=trueの表はすべての行の列数を揃えてください');
+    }
+    const kept: Array<TableHeaderNode | TableCellNode> = [];
+    for (let c = 0; c < colCount; c += 1) {
+      const cell = cells[c];
+      const sentinel = cellMergeSentinel(cell);
+      if (sentinel === '<') {
+        if (c === 0) {
+          throw new Error('先頭列に横結合セル(<)は指定できません');
+        }
+        const left = grid[r][c - 1];
+        if (!left) {
+          throw new Error('横結合セル(<)の左側に結合元セルがありません');
+        }
+        if (left.cell.type !== cell.type) {
+          throw new Error(
+            '横結合セル(<)は見出しセルとデータセルをまたいで結合できません',
+          );
+        }
+        if (left.row === r) {
+          left.colspan += 1;
+          grid[r][c] = left;
+        } else if (grid[r - 1]?.[c] === left) {
+          grid[r][c] = left;
+        } else {
+          throw new Error(
+            '横結合セル(<)の結合範囲が矩形になるように指定してください',
+          );
+        }
+      } else if (sentinel === '^') {
+        if (r === 0) {
+          throw new Error('先頭行に縦結合セル(^)は指定できません');
+        }
+        const up = grid[r - 1][c];
+        if (!up) {
+          throw new Error('縦結合セル(^)の上側に結合元セルがありません');
+        }
+        if (up.cell.type !== cell.type) {
+          throw new Error(
+            '縦結合セル(^)は見出し行とデータ行をまたいで結合できません',
+          );
+        }
+        if (up.col === c) {
+          up.rowspan = Math.max(up.rowspan, r - up.row + 1);
+          grid[r][c] = up;
+        } else if (grid[r][c - 1] === up) {
+          grid[r][c] = up;
+        } else {
+          throw new Error(
+            '縦結合セル(^)の結合範囲が矩形になるように指定してください',
+          );
+        }
+      } else {
+        const owner: MergeOwner = {
+          cell,
+          row: r,
+          col: c,
+          colspan: 1,
+          rowspan: 1,
+        };
+        grid[r][c] = owner;
+        owners.push(owner);
+        kept.push(cell);
+      }
+    }
+    nextRows.push(kept);
+  }
+
+  for (const owner of owners) {
+    for (let rr = owner.row; rr < owner.row + owner.rowspan; rr += 1) {
+      for (let cc = owner.col; cc < owner.col + owner.colspan; cc += 1) {
+        if (grid[rr]?.[cc] !== owner) {
+          throw new Error('セル結合(<, ^)の結合範囲が矩形になっていません');
+        }
+      }
+    }
+    if (owner.colspan > 1) owner.cell.attrs.colspan = owner.colspan;
+    if (owner.rowspan > 1) owner.cell.attrs.rowspan = owner.rowspan;
+  }
+
+  table.content.forEach((row, index) => {
+    row.content = nextRows[index];
+  });
+}
+
 function parseBlocks(
   cursor: ParseCursor,
   stopTypes: ReadonlySet<string> = new Set(),
@@ -559,8 +715,14 @@ function parseBlocks(
           if (cursor.tokens[cursor.index - 1]?.type === 'kumi_attributes')
             throw new Error('属性行は1つにまとめてください');
           const previous = nodes.at(-1);
-          const attrs = parseBlockAttributes(token.content, previous);
+          const { attrs, tableOptions } = parseBlockAttributesWithOptions(
+            token.content,
+            previous,
+          );
           Object.assign(previous!.attrs, attrs);
+          if (previous?.type === 'table' && tableOptions) {
+            applyPipeTableExtensions(previous, tableOptions);
+          }
         } catch (error) {
           cursor.diagnostics.push({
             severity: 'error',

@@ -253,8 +253,7 @@ const reportJpCss = `
 %P .document-renderer .preview-figure{margin-block:1em}
 %P .document-renderer .preview-table-wrap{margin-block:1em}
 %P .document-renderer .preview-table-wrap table{margin-inline:auto}
-%P .preview-table-wrap :is(th,td){vertical-align:top}
-%P .preview-table-wrap th{vertical-align:middle}
+%P .preview-table-wrap :is(th,td){vertical-align:middle}
 %P .report-contents-page .document-toc li[data-toc-level='1']{margin-top:.55em}
 %P .report-cover{color:#000}
 %P .report-cover-heading h1{font-family:'Noto Serif JP',serif;font-size:1.52em;font-weight:400;line-height:1.6;color:#000;border:0}

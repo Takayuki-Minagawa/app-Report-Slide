@@ -164,6 +164,7 @@
     }
     // Complete header groups are repeated when a table crosses a physical page.
     for (const body of fragment.querySelectorAll('table > tbody')) {
+      if (body.parentElement?.tHead) continue;
       const rows = [];
       for (const row of body.rows) {
         if (
@@ -344,10 +345,17 @@
     }
     source.remove();
     const inspect = () => {
+      const qualityEntries = [];
       const results = pages.map((page, index) => {
         const bounds = page.getBoundingClientRect();
         const area = page.querySelector('.pagedjs_area');
         const limit = area.getBoundingClientRect();
+        qualityEntries.push({
+          pageElement: page,
+          contentElement: area,
+          kind: page.dataset.reportPageKind || 'body',
+          contentBounds: limit,
+        });
         const issues = [];
         // Paged's internal column wrapper can span unused columns on the final
         // page. Measure the authored layout and every descendant, not that wrapper.
@@ -397,14 +405,27 @@
           limitWidthPx: bounds.width,
           limitHeightPx: bounds.height,
           issues,
+          warnings: [],
         };
       });
+      if (typeof window.__kumiInspectReportQuality === 'function') {
+        const warningsByPage =
+          window.__kumiInspectReportQuality(qualityEntries);
+        results.forEach((pageResult, idx) => {
+          pageResult.warnings = warningsByPage[idx] || [];
+        });
+      }
+      const warningCount = results.reduce(
+        (sum, pageResult) => sum + (pageResult.warnings?.length || 0),
+        0,
+      );
       return {
         schemaVersion: 1,
         status: results.some((page) => page.issues.length)
           ? 'overflow'
           : 'pass',
         tolerancePx: 2,
+        warningCount,
         pages: results,
       };
     };

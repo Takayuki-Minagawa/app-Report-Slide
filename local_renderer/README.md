@@ -55,10 +55,12 @@ node render.mjs --input /path/to/report.md --output-dir /path/to/output --fail-o
 
 Reportの `report_settings.toc_page_numbers: true` では、`--check-layout` を省略してもブラウザーによる組版・検査を実行します。組版の完了を待ち、自動改ページ後の全物理ページを検査します。標準出力JSONの `pages` は表紙・目次を含む物理ページ総数、`layout.pagination.bodyPageCount` は本文の物理ページ数です。一括モードでは `.layout.json` も保存します。設定が無効な場合の `pages` は従来の論理ページ数です。ブラウザーが未導入、組版が未完了、または生成ページ数と計測数が一致しない場合は保存を開始しません。
 
-検査 JSON の `pages` に、ページ種別・実寸・用紙寸法と、縦横のはみ出しやスクロール領域内の隠れた内容を記録します。単位は CSS px、許容差は 2 px です。検査対象の要素を特定できる場合は `nodeId` も含めます。HTML の Report 警告と同じ検査処理を使用します。
+検査 JSON の `pages` に、ページ種別・実寸・用紙寸法と、縦横のはみ出しやスクロール領域内の隠れた内容（`issues`）、および表の折り返し・列幅不均衡・要素密着・孤立見出し・過大空白・目次崩れ等の組版品質警告（`warnings`）を記録します。単位は CSS px、許容差は 2 px です。検査対象の要素を特定できる場合は `nodeId` も含めます。HTML の Report 警告と同じ検査処理を使用します。
 
 - `--check-layout`：はみ出しがあっても成果物と結果を保存し、終了コード 0。
 - `--fail-on-overflow`：検査を有効にし、はみ出しがある場合も成果物と結果を保存して終了コード 2。
+- `--fail-on-warn`：検査を有効にし、はみ出しまたは組版品質警告（`warningCount > 0`）がある場合に成果物と結果を保存して終了コード 2。
+- `--render-pages [all|warn|tables]`：一括モード（`--output-dir`）で検査対象ページ（すべて／警告ページ／表を含むページ）のPNG画像を `BASENAME-pages/page-NN.png` として保存。
 - `--check-out /path/to/check.json`：検査を有効にして、結果の保存先を指定。
 - 画像の読込失敗、未計測ページ、ブラウザー起動失敗など：終了コード 1。成果物の保存は開始しません。
 

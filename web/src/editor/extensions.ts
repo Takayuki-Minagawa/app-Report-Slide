@@ -33,6 +33,11 @@ import {
 } from '@/src/document/slide-layout';
 import {
   isTableCellBorders,
+  isTableColAlign,
+  isTableColWidths,
+  isTableColumnAlignment,
+  isTableHeaderAlignment,
+  isTableNowrapCols,
   maximumTableColumnWidth,
   parseTableCellBorders,
   tableCellBordersToCss,
@@ -225,6 +230,19 @@ const DocumentAttributes = Extension.create({
         ),
       },
       {
+        types: ['figure', 'table'],
+        attributes: {
+          tocCaption: {
+            default: null,
+            parseHTML: (element) => element.getAttribute('data-toc-caption'),
+            renderHTML: (attrs) =>
+              attrs.tocCaption != null
+                ? { 'data-toc-caption': attrs.tocCaption }
+                : {},
+          },
+        },
+      },
+      {
         types: ['table'],
         attributes: {
           sourceReferenceId: {
@@ -234,6 +252,85 @@ const DocumentAttributes = Extension.create({
             renderHTML: (attrs) =>
               attrs.sourceReferenceId
                 ? { 'data-source-reference-id': attrs.sourceReferenceId }
+                : {},
+          },
+          width: {
+            default: null,
+            parseHTML: (element) => {
+              const raw = element.getAttribute('data-kumi-table-width');
+              if (!raw) return null;
+              const value = Number(raw);
+              return Number.isFinite(value) && value >= 10 && value <= 100
+                ? value
+                : null;
+            },
+            renderHTML: (attrs) =>
+              typeof attrs.width === 'number' &&
+              attrs.width >= 10 &&
+              attrs.width <= 100
+                ? { 'data-kumi-table-width': String(attrs.width) }
+                : {},
+          },
+          colWidths: {
+            default: null,
+            parseHTML: (element) => {
+              const raw = element.getAttribute('data-kumi-col-widths');
+              if (!raw) return null;
+              try {
+                const parsed: unknown = JSON.parse(raw);
+                return isTableColWidths(parsed) ? parsed : null;
+              } catch {
+                return null;
+              }
+            },
+            renderHTML: (attrs) =>
+              isTableColWidths(attrs.colWidths)
+                ? { 'data-kumi-col-widths': JSON.stringify(attrs.colWidths) }
+                : {},
+          },
+          colAlign: {
+            default: null,
+            parseHTML: (element) => {
+              const raw = element.getAttribute('data-kumi-col-align');
+              if (!raw) return null;
+              try {
+                const parsed: unknown = JSON.parse(raw);
+                return isTableColAlign(parsed) ? parsed : null;
+              } catch {
+                return null;
+              }
+            },
+            renderHTML: (attrs) =>
+              isTableColAlign(attrs.colAlign)
+                ? { 'data-kumi-col-align': JSON.stringify(attrs.colAlign) }
+                : {},
+          },
+          headerAlign: {
+            default: null,
+            parseHTML: (element) => {
+              const raw = element.getAttribute('data-kumi-header-align');
+              return isTableHeaderAlignment(raw) ? raw : null;
+            },
+            renderHTML: (attrs) =>
+              isTableHeaderAlignment(attrs.headerAlign)
+                ? { 'data-kumi-header-align': attrs.headerAlign }
+                : {},
+          },
+          nowrapCols: {
+            default: null,
+            parseHTML: (element) => {
+              const raw = element.getAttribute('data-kumi-nowrap-cols');
+              if (!raw) return null;
+              try {
+                const parsed: unknown = JSON.parse(raw);
+                return isTableNowrapCols(parsed) ? parsed : null;
+              } catch {
+                return null;
+              }
+            },
+            renderHTML: (attrs) =>
+              isTableNowrapCols(attrs.nowrapCols)
+                ? { 'data-kumi-nowrap-cols': JSON.stringify(attrs.nowrapCols) }
                 : {},
           },
         },
@@ -290,6 +387,13 @@ const DocumentAttributes = Extension.create({
           align: {
             default: null,
             parseHTML: (element) => {
+              const dataAlign = element.getAttribute('data-align');
+              if (
+                element.tagName === 'TD' &&
+                isTableColumnAlignment(dataAlign)
+              ) {
+                return dataAlign;
+              }
               const alignment = element.style.textAlign;
               return alignment === 'left' ||
                 alignment === 'center' ||
@@ -298,10 +402,21 @@ const DocumentAttributes = Extension.create({
                 : null;
             },
             renderHTML: (attributes) =>
-              attributes.align === 'left' ||
-              attributes.align === 'center' ||
-              attributes.align === 'right'
-                ? { style: `text-align: ${attributes.align}` }
+              attributes.align === 'decimal'
+                ? { 'data-align': 'decimal', style: 'text-align: center' }
+                : attributes.align === 'left' ||
+                    attributes.align === 'center' ||
+                    attributes.align === 'right'
+                  ? { style: `text-align: ${attributes.align}` }
+                  : {},
+          },
+          nowrap: {
+            default: null,
+            parseHTML: (element) =>
+              element.getAttribute('data-nowrap') === 'true' ? true : null,
+            renderHTML: (attributes) =>
+              attributes.nowrap === true
+                ? { 'data-nowrap': 'true', style: 'white-space: nowrap' }
                 : {},
           },
         },

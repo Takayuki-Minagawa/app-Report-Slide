@@ -22,6 +22,11 @@ import { reportSettingsIssues } from './report-settings';
 import { labelPattern, semanticTypes } from './semantics';
 import {
   isTableCellBorders,
+  isTableColAlign,
+  isTableColWidths,
+  isTableColumnAlignment,
+  isTableHeaderAlignment,
+  isTableNowrapCols,
   maximumTableColumnWidth,
   tableBorderSides,
 } from './table';
@@ -618,6 +623,13 @@ function validateBlockNode(
           `${path}.attrs.callout: note、tip、important、warning、cautionのいずれかが必要です`,
         );
     }
+    if (attrs.tocCaption !== undefined && attrs.tocCaption !== null) {
+      if (node.type !== 'figure' && node.type !== 'table') {
+        issues.push(`${path}.attrs.tocCaption: 図・表だけに指定できます`);
+      } else if (typeof attrs.tocCaption !== 'string') {
+        issues.push(`${path}.attrs.tocCaption: 文字列が必要です`);
+      }
+    }
     for (const key of ['label', 'caption', 'numbered']) {
       const entry = attrs[key];
       if (entry === undefined || entry === null) continue;
@@ -866,6 +878,31 @@ function validateBlockNode(
         issues.push(
           `${path}.attrs.sourceReferenceId: 128文字以内の文献IDが必要です`,
         );
+      if (
+        attrs?.width != null &&
+        (typeof attrs.width !== 'number' ||
+          !Number.isFinite(attrs.width) ||
+          attrs.width < 10 ||
+          attrs.width > 100)
+      )
+        issues.push(`${path}.attrs.width: 10から100の数値が必要です`);
+      if (attrs?.colWidths != null && !isTableColWidths(attrs.colWidths))
+        issues.push(
+          `${path}.attrs.colWidths: 1から100個の正の数値配列が必要です`,
+        );
+      if (attrs?.colAlign != null && !isTableColAlign(attrs.colAlign))
+        issues.push(
+          `${path}.attrs.colAlign: left、center、right、decimalの配列が必要です`,
+        );
+      if (
+        attrs?.headerAlign != null &&
+        !isTableHeaderAlignment(attrs.headerAlign)
+      )
+        issues.push(
+          `${path}.attrs.headerAlign: left、center、rightのいずれかが必要です`,
+        );
+      if (attrs?.nowrapCols != null && !isTableNowrapCols(attrs.nowrapCols))
+        issues.push(`${path}.attrs.nowrapCols: 1から100の列番号配列が必要です`);
       requireNonEmptyContent(node.content, `${path}.content`, issues);
       validateChildNodes(
         node.content,
@@ -893,12 +930,23 @@ function validateBlockNode(
     case 'tableCell':
       validateTableCellFormatting(attrs, path, issues);
       if (
-        attrs?.align !== null &&
-        attrs?.align !== 'left' &&
-        attrs?.align !== 'center' &&
-        attrs?.align !== 'right'
+        attrs?.nowrap !== undefined &&
+        attrs?.nowrap !== null &&
+        typeof attrs.nowrap !== 'boolean'
       ) {
-        issues.push(`${path}.attrs.align: null、left、center、rightが必要です`);
+        issues.push(`${path}.attrs.nowrap: booleanまたはnullが必要です`);
+      }
+      if (
+        attrs?.align !== null &&
+        (node.type === 'tableHeader'
+          ? !isTableHeaderAlignment(attrs?.align)
+          : !isTableColumnAlignment(attrs?.align))
+      ) {
+        issues.push(
+          node.type === 'tableHeader'
+            ? `${path}.attrs.align: null、left、center、rightが必要です`
+            : `${path}.attrs.align: null、left、center、right、decimalが必要です`,
+        );
       }
       requireNonEmptyContent(node.content, `${path}.content`, issues);
       validateChildNodes(

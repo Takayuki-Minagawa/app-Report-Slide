@@ -711,3 +711,105 @@ test('formats totals and Roman numbers across several contents pages', async (t)
   );
   assert.equal(layout.contents[0], `1 / ${body}`);
 });
+
+test('renders extended pipe tables cleanly, exports table page PNGs, and reports quality warnings with --fail-on-warn', async (t) => {
+  const markdown = [
+    '---',
+    'type: report',
+    'title: 実験速報リグレッション検証',
+    'date: "2026-12-19"',
+    'theme: report-jp',
+    'number_sections: true',
+    'toc: true',
+    'report_settings:',
+    '  cover: true',
+    '  toc_page: true',
+    '  toc_page_numbers: true',
+    '  list_tables: true',
+    '  keep_tables: auto',
+    '---',
+    '',
+    '# 試験結果',
+    '',
+    '載荷試験結果を [@tab:load] に示す。',
+    '',
+    '| 試験番号 | 断面記号 | 100kg 載荷 | < | 備考 |',
+    '| --- | --- | --- | --- | --- |',
+    '| ^ | ^ | $\\delta$<br>（mm） | $K$<br>（kN/mm） | ^ |',
+    '| NO1 | H200×100×3.2×4.5 | 1.20 | 148.3 | 基準試験体 |',
+    '| NO2 | H200×100×3.2×4.5 | 2.15 | 90.5 | 端部補強あり |',
+    '| NO3 | H200×100×3.2×4.5 | – | – | 計測対象外 |',
+    '',
+    '{#tab:load caption="載荷試験における変位および初期剛性の詳細測定結果一覧（全試験体比較）" toc_caption="載荷試験結果一覧" header_rows=2 merge=true cols="1.2, 2.5, 1.3, 1.4, 2.6" align="center, center, decimal, decimal, left" nowrap="1, 2"}',
+    '',
+    '表中の「–」は計測対象外を示す。',
+    '',
+    '- 箇条書き項目1',
+    '- 箇条書き項目2',
+    '',
+    '箇条書き直後の本文段落。',
+    '',
+    '> [!NOTE]',
+    '> 補足注記。',
+    '',
+    '注記直後の本文段落。',
+  ].join('\n');
+
+  const { root, output } = await fixture();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const input = join(root, 'report.md');
+  await writeFile(input, markdown);
+
+  const result = await run([
+    '--input',
+    input,
+    '--output-dir',
+    output,
+    '--pdf',
+    '--render-pages',
+    'tables',
+    '--fail-on-warn',
+  ]);
+  assert.equal(result.code, 0, `${result.stderr}\n${JSON.stringify(result.result?.layout?.pages, null, 2)}`);
+  assert.equal(result.result.layout.status, 'pass');
+  assert.equal(result.result.layout.warningCount, 0);
+  const html = await readFile(result.result.outputs.html, 'utf8');
+  assert.match(html, /<thead>/);
+  assert.match(html, /kumi-decimal/);
+  assert.match(html, /載荷試験結果一覧/);
+  assert.ok(Array.isArray(result.result.page_images));
+  assert.equal(result.result.page_images.length, 1);
+  const png = await readFile(result.result.page_images[0]);
+  // PNG magic header
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+
+  // Verify --fail-on-warn exits 2 when a quality warning is triggered (e.g. cramped wrapped header)
+  const crampedFixture = await fixture();
+  t.after(() => rm(crampedFixture.root, { recursive: true, force: true }));
+  const crampedInput = join(crampedFixture.root, 'warn.md');
+  await writeFile(
+    crampedInput,
+    [
+      '---',
+      'type: report',
+      '---',
+      '',
+      '| 非常に長い見出しテキストで狭い列幅に押し込んだ場合に複数行へ折り返す見出し | 説明 |',
+      '| --- | --- |',
+      '| NO1 | 本文 |',
+      '',
+      '{cols="1, 9"}',
+    ].join('\n'),
+  );
+  const warnRun = await run([
+    '--input',
+    crampedInput,
+    '--output-dir',
+    crampedFixture.output,
+    '--fail-on-warn',
+  ]);
+  assert.equal(warnRun.code, 2, warnRun.stderr);
+  assert.equal(warnRun.result.ok, false);
+  assert.equal(warnRun.result.layout.status, 'pass');
+  assert.ok(warnRun.result.layout.warningCount > 0);
+});

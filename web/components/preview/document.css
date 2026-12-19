@@ -236,9 +236,13 @@
 
 .preview-table-wrap table {
   width: 100%;
+  margin-inline: auto;
   border-collapse: collapse;
   font-family: var(--font-ui);
   font-size: 0.82rem;
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-break: strict;
 }
 
 .preview-table-wrap table.preview-table-sized {
@@ -248,12 +252,41 @@
 .preview-table-wrap th {
   background: #173b5e;
   color: white;
+  text-align: center;
 }
 
 .preview-table-wrap th,
 .preview-table-wrap td {
   border: 1px solid #cad4df;
   padding: 0.45rem 0.6rem;
+  vertical-align: middle;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-table-wrap th[data-nowrap='true'],
+.preview-table-wrap td[data-nowrap='true'] {
+  white-space: nowrap;
+}
+
+.preview-table-wrap td[data-align='decimal'] {
+  text-align: center;
+}
+
+.kumi-decimal {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.kumi-decimal-int {
+  display: inline-block;
+  text-align: right;
+}
+
+.kumi-decimal-frac {
+  display: inline-block;
+  text-align: left;
 }
 
 .preview-figure {
@@ -523,8 +556,14 @@
   padding-left: 0.65rem;
 }
 
-.preview-table-wrap p + p {
-  margin-top: 0.5rem;
+.preview-table-wrap th p,
+.preview-table-wrap td p {
+  margin: 0;
+}
+
+.preview-table-wrap th p + p,
+.preview-table-wrap td p + p {
+  margin-top: 0.15em;
 }
 
 /* Physical page proportions, scaled to fit the current editing/preview pane. */
@@ -554,6 +593,24 @@
 .report-layout .tiptap > p {
   text-indent: var(--report-indent);
   margin-block: 0 var(--report-paragraph-spacing);
+}
+
+.report-layout .document-renderer > .preview-table-wrap + p,
+.report-layout .document-renderer > ul + p,
+.report-layout .document-renderer > ol + p,
+.report-layout .document-renderer > blockquote + p,
+.report-layout .document-renderer > pre + p,
+.report-layout .document-renderer > hr + p,
+.report-layout .document-renderer > .numbered-equation + p,
+.report-layout .document-renderer > div + p,
+.report-layout .tiptap > .tableWrapper + p,
+.report-layout .tiptap > ul + p,
+.report-layout .tiptap > ol + p,
+.report-layout .tiptap > blockquote + p,
+.report-layout .tiptap > pre + p,
+.report-layout .tiptap > hr + p,
+.report-layout .tiptap > div + p {
+  margin-top: max(0.75em, var(--report-paragraph-spacing));
 }
 
 .report-layout :is(.document-renderer, .tiptap) h1 {
@@ -1051,6 +1108,12 @@
   display: grid;
   grid-template-columns: minmax(5em, auto) minmax(0, 1fr);
   gap: 1.5em;
+}
+
+.report-cover-fields > div:only-child {
+  grid-template-columns: auto auto;
+  gap: 1em;
+  justify-content: center;
 }
 
 .report-cover-fields dt {
